@@ -24,10 +24,27 @@ function Section({scope,initialTab}) {
   const [url,setUrl]=useState(values.baseURL??''),[keyRef,setKeyRef]=useState(values.apiKeyEnv??'');
   const [search,setSearch]=useState(''),[filter,setFilter]=useState('enabled'),[provider,setProvider]=useState('all'),[cap,setCap]=useState('all'),[sort,setSort]=useState('default'),[selectedId,setSelectedId]=useState(null),[connectedOnly,setConnectedOnly]=useState(false);
   const [refreshSec,setRefreshSec]=useState(String(values.refreshSeconds??60));
+  const [quotas,setQuotas]=useState({}),[quotaBusy,setQuotaBusy]=useState(false),[quotaStarted,setQuotaStarted]=useState(false);
+  const looksRawKey=/^\s*sk-/.test(keyRef)||(keyRef.trim().length>=40&&/^[A-Za-z0-9_\-\.]+$/.test(keyRef.trim()));
+  const supplierById=useMemo(()=>{const map={};for(const m of models){const id=m.supplierId||m.provider;if(id&&!map[id])map[id]=m.supplier||m.provider||id;}return map;},[models]);
   useEffect(()=>setUrl(values.baseURL??''),[values.baseURL]);
   useEffect(()=>setKeyRef(values.apiKeyEnv??''),[values.apiKeyEnv]);
   useEffect(()=>setRefreshSec(String(values.refreshSeconds??60)),[values.refreshSeconds]);
-  async function refresh(){setBusy(true);setError('');try{const r=await fetch('/api/dsh-9router/models',{credentials:'same-origin',cache:'no-store'});const body=await r.json();if(!r.ok)throw new Error(body.error||'读取失败');setModels(body.models||[]);setHealth(body.health||null);}catch(e){setError(String(e.message||e));}finally{setBusy(false)}}
+  async function fetchCatalog(){const r=await fetch('/api/dsh-9router/models',{credentials:'same-origin',cache:'no-store'});const body=await r.json();if(!r.ok)throw new Error(body.error||'读取失败');return body;}
+  async function refresh(){setBusy(true);setError('');try{let last=null;for(let a=0;a<2;a++){try{last=await fetchCatalog();break;}catch(e){last=e;if(a===0)await new Promise((r)=>setTimeout(r,1200));else throw last;}}setModels(last.models||[]);setHealth(last.health||null);}catch(e){setError(String(e.message||e));}finally{setBusy(false)}}
+  function barColor(pct){if(pct==null)return '#888';if(pct>=50)return '#4caf50';if(pct>=20)return '#e6a23c';return '#e55';}
+  async function fetchQuota(id){if(!id)return;setQuotas((p)=>({...p,[id]:{phase:'loading'}}));try{const r=await fetch('/api/dsh-9router/quota?connectionId='+encodeURIComponent(id),{credentials:'same-origin',cache:'no-store'});const body=await r.json();if(!r.ok)throw new Error(body.error||'读取失败');setQuotas((p)=>({...p,[id]:{phase:'ok',data:body.quota}}));}catch(e){setQuotas((p)=>({...p,[id]:{phase:'error',message:String(e.message||e)}}));}}
+  async function refreshAllQuotas(){const list=(health?.status==='available'?health.connections||[]:[]).filter((c)=>c&&c.id&&c.active!==false);if(!list.length)return;setQuotaBusy(true);try{for(const c of list){await fetchQuota(c.id);}}finally{setQuotaBusy(false)}}
+  function quotaRow(row,ri){const pctText=row.pct==null?'未知':row.pct+'%';const useText=row.used!=null&&row.total!=null?(' '+row.used+'/'+row.total+(row.unit||'')):'';
+    return h('div',{key:ri,style:{display:'flex',gap:8,alignItems:'center',marginTop:6}},[
+      h('small',{style:{flex:'0 0 100px',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',fontSize:11}},row.label),
+      h('div',{style:{flex:1,height:6,borderRadius:3,background:'var(--dsw-alias-bg-layer-3)'}},h('div',{style:{width:(row.pct??0)+'%',height:6,borderRadius:3,background:barColor(row.pct)}})),
+      h('small',{style:{flex:'0 0 96px',textAlign:'right',fontSize:11}},pctText+useText)]);}
+  function accountCard(c,i){const q=quotas[c.id||''];const rows=q?.phase==='ok'?(q.data?.quotas||[]):[];
+    return h('div',{key:c.id||String(i),style:CARD},
+      h('div',{style:{display:'flex',gap:8,alignItems:'center'}},h('span',{style:{width:8,height:8,borderRadius:4,flex:'none',background:c.active?'#4caf50':'#888'}}),h('strong',{style:{flex:1,minWidth:0,fontSize:13,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},c.name),h('small',{style:TAG},supplierById[c.provider]||c.provider),h('small',{style:{fontSize:11}},c.testStatus),h('button',{style:PILL,disabled:!c.id||q?.phase==='loading',onClick:()=>fetchQuota(c.id)},q?.phase==='loading'?'查询中…':'刷新额度')),
+      q?.phase==='ok'?(rows.length?rows.map(quotaRow):h('p',{style:{fontSize:11,color:'var(--dsw-alias-label-secondary)'}},(q.data&&q.data.message)||'暂无额度数据')):null,
+      q?.phase==='error'?h('p',{role:'alert',style:{fontSize:11,color:'var(--dsw-alias-status-danger, #e55)'}},'额度查询失败：'+q.message):null);}
   useEffect(()=>{void refresh();},[]);
   async function update(field,value){try{const ok=await scope.set(field,value);if(ok===false||ok?.ok===false)throw new Error('保存失败');}catch(e){setError(String(e.message||e));}}
   const vis=values.modelVisibility||{},limits=values.modelLimits||{};
@@ -62,8 +79,9 @@ function Section({scope,initialTab}) {
     h('div',{style:CARD},
       h('label',{style:{fontSize:12}},'9Router API 地址',h('input',{style:INPUT,value:url,onChange:(e)=>setUrl(e.target.value),onBlur:()=>{if(url!==values.baseURL)void update('baseURL',url)}})),
       h('label',{style:{display:'block',marginTop:8,fontSize:12}},'API Key 凭据引用（可留空）',h('input',{style:INPUT,value:keyRef,onChange:(e)=>setKeyRef(e.target.value),onBlur:()=>{if(keyRef!==(values.apiKeyEnv||''))void update('apiKeyEnv',keyRef)}}))),
-    h('h2',{style:{fontSize:14,margin:'12px 0 4px'}},'账号状态'),
-    health?.status==='available'?h('div',{style:{fontSize:12}},...health.connections.map((c,i)=>h('p',{key:i,style:{margin:'4px 0'}},c.name,' · ',c.provider,' · ',c.active?'启用':'停用',' · ',c.testStatus))):h('p',{style:{fontSize:12}},health?.status==='authentication-required'?'9Router 管理接口需要登录请在 9Router 仪表盘查看。':'本地账号状态暂不可用请在 9Router 仪表盘查看。'),
+    h('div',{style:{display:'flex',gap:8,alignItems:'center',margin:'12px 0 4px'}},h('h2',{style:{fontSize:14,margin:0}},'账号状态'),h('span',{style:{flex:1}}),health?.status==='available'&&h('button',{style:PILL,disabled:quotaBusy,onClick:()=>{setQuotaStarted(true);void refreshAllQuotas();}},quotaBusy?'查询中…':'全部刷新额度')),
+    looksRawKey&&h('p',{role:'alert',style:{...CARD,borderColor:'#e55',fontSize:12}},'检测到疑似原始密钥：该框应填写 DSH 凭据引用名而非密钥明文。请换成引用名并立即在 9Router 侧轮换该密钥。'),
+    health?.status==='available'?(health.connections||[]).map(accountCard):h('p',{style:{fontSize:12}},health?.status==='authentication-required'?'9Router 管理接口需要登录请在 9Router 仪表盘查看。':'本地账号状态暂不可用请在 9Router 仪表盘查看。'),
     h('p',{style:{fontSize:12}},total?('模型 '+enabledCount+'/'+total+' 已开启默认隐藏已关闭。'):'模型目录加载中……'));
   function rowCard(m){const sel=selected&&selected.id===m.id;const on=enabledOf(m);
     const tags=(m.capabilities?.reasoning?['推理']:[]).concat(m.capabilities?.vision?['视觉']:[]).concat(m.capabilities?.tools?['工具']:[]).concat(m.capabilities?.search?['搜索']:[]);
@@ -106,6 +124,7 @@ function Section({scope,initialTab}) {
     h('label',{style:{fontSize:12}},'目录刷新间隔（秒）',h('input',{type:'number',min:10,max:86400,style:{...INPUT,maxWidth:160},value:refreshSec,onChange:(e)=>setRefreshSec(e.target.value),onBlur:()=>{const n=Number(refreshSec);if(!Number.isSafeInteger(n)||n<10||n>86400){setError('刷新间隔需要 10–86400 秒');return;}if(n!==(values.refreshSeconds??60))void update('refreshSeconds',n);}})),
     h('div',{style:{marginTop:10,display:'flex',gap:6}},h('button',{style:PILL,onClick:resetLimits},'重置全部自定义参数')),
     h('p',{style:{fontSize:11,color:'var(--dsw-alias-label-secondary)'}},'说明：模型开关与参数覆盖即改即生效；关闭的模型默认不显示可切换到“已关”查看。'));
+  useEffect(()=>{if(health?.status==='available'&&!quotaStarted){setQuotaStarted(true);void refreshAllQuotas();}},[health]);
   const body=tab==='models'?modelsTab:tab==='advanced'?advancedTab:overview;
   return h('div',{style:{padding:'16px 20px',maxWidth:980,color:'var(--dsw-alias-label-primary)',fontSize:13}},
     h('h1',{style:{fontSize:20,margin:'0 0 4px'}},'9Router'),

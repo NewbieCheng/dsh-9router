@@ -6,7 +6,7 @@ import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment';
 import { resolveProfiles, credentialStoreFrom, authContextFrom } from './sdk-bridge.js';
 import { parseCatalog } from './catalog.js';
 import { dedupeAdjacentSystemMessages } from './prompts.js';
-import { readAccountHealth } from './health.js';
+import { readAccountHealth, readQuota } from './health.js';
 
 export const name = 'llm-9router';
 export const inject = ['llm'];
@@ -103,18 +103,32 @@ export function apply(ctx, config) {
   ctx.on('loader/volatile-update', () => registration.replace([ROUTE]));
   ctx.inject(['settings'], child => child.effect(() => child.settings.configure({ auto:false }, ctx.fiber)));
   ctx.inject(['webServer','connection'], child => {
-    const dispose = child.webServer.register({ kind:'exact', path:'/api/dsh-9router/models', async handler(req,res) {
+    const guard = (req, res) => {
       const rejection = child.connection.requestRejection(req);
-      if (rejection !== undefined) { res.writeHead(rejection).end(); return; }
+      if (rejection !== undefined) { res.writeHead(rejection).end(); return false; }
       const admitted = child.connection.admit(req);
-      if ('rejection' in admitted) { res.writeHead(admitted.rejection).end(); return; }
-      if (admitted.peer.id !== child.connection.browserPeer.id || req.method !== 'GET') { res.writeHead(403).end(); return; }
+      if ('rejection' in admitted) { res.writeHead(admitted.rejection).end(); return false; }
+      if (admitted.peer.id !== child.connection.browserPeer.id || req.method !== 'GET') { res.writeHead(403).end(); return false; }
+      return true;
+    };
+    const disposeModels = child.webServer.register({ kind:'exact', path:'/api/dsh-9router/models', async handler(req,res) {
+      if (!guard(req, res)) return;
       try {
         const [snapshot, health] = await Promise.all([adapter.refresh(true), readAccountHealth(current().baseURL)]);
         child.emit('llm/models-updated', ROUTE);
         res.writeHead(200, {'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify({models:snapshot.catalog, health}));
       } catch { res.writeHead(503, {'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify({error:'无法连接 9Router，请检查地址与凭据'})); }
     }});
-    child.effect(() => dispose, '9router: model catalog');
+    const disposeQuota = child.webServer.register({ kind:'exact', path:'/api/dsh-9router/quota', async handler(req,res) {
+      if (!guard(req, res)) return;
+      let id = null;
+      try { id = new URL(req.url, 'http://localhost').searchParams.get('connectionId'); } catch { id = null; }
+      try {
+        const quota = await readQuota(current().baseURL, id);
+        if (quota.status === 'unsupported') { res.writeHead(400, {'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify({error:'无效的连接标识'})); return; }
+        res.writeHead(200, {'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify({quota}));
+      } catch { res.writeHead(503, {'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify({error:'无法读取额度请稍后重试'})); }
+    }});
+    child.effect(() => () => { disposeModels(); disposeQuota(); }, '9router: model catalog');
   });
 }
