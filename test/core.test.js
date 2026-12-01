@@ -14,6 +14,11 @@ test('model metadata follows router while explicit overrides remain per model', 
   assert.equal(parseCatalog(rows, { other: { enabled:false } })[1].enabled, false);
 });
 
+test('catalog resolves dashboard supplier names with alias fallback', () => {
+  const m = parseCatalog({ data: [{ id: 'ag/model-x', owned_by: 'ag' }, { id: 'zz/model', owned_by: 'zz' }] });
+  assert.equal(m[0].supplier, 'Antigravity'); assert.equal(m[0].supplierId, 'antigravity');
+  assert.equal(m[1].supplier, 'zz'); assert.equal(m[1].supplierId, 'zz');
+});
 test('catalog keeps provider grouping and thinking levels without inventing data', () => {
   const m = parseCatalog({ data: [{ id: 'ag/model-x', owned_by: 'ag', thinking_levels: ['low', 'high'] }, { id: 'bare-model' }] });
   assert.equal(m[0].provider, 'ag'); assert.deepEqual(m[0].thinkingLevels, ['low', 'high']);

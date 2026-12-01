@@ -22,7 +22,7 @@ function Section({scope,initialTab}) {
   const [tab,setTab]=useState(initialTab||'overview');
   const [models,setModels]=useState([]),[health,setHealth]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [url,setUrl]=useState(values.baseURL??''),[keyRef,setKeyRef]=useState(values.apiKeyEnv??'');
-  const [search,setSearch]=useState(''),[filter,setFilter]=useState('enabled'),[provider,setProvider]=useState('all'),[cap,setCap]=useState('all'),[sort,setSort]=useState('default'),[selectedId,setSelectedId]=useState(null);
+  const [search,setSearch]=useState(''),[filter,setFilter]=useState('enabled'),[provider,setProvider]=useState('all'),[cap,setCap]=useState('all'),[sort,setSort]=useState('default'),[selectedId,setSelectedId]=useState(null),[connectedOnly,setConnectedOnly]=useState(false);
   const [refreshSec,setRefreshSec]=useState(String(values.refreshSeconds??60));
   useEffect(()=>setUrl(values.baseURL??''),[values.baseURL]);
   useEffect(()=>setKeyRef(values.apiKeyEnv??''),[values.apiKeyEnv]);
@@ -34,12 +34,15 @@ function Section({scope,initialTab}) {
   const enabledOf=(m)=>vis[m.id]!==false;
   const total=models.length,enabledCount=models.filter(enabledOf).length,disabledCount=total-enabledCount;
   const providers=useMemo(()=>[...new Set(models.map((m)=>m.provider||'other'))].sort(),[models]);
+  const supplierName=useMemo(()=>{const map={};for(const m of models){const p=m.provider||'other';if(!map[p])map[p]=m.supplier||p;}return map;},[models]);
+  const connectedIds=useMemo(()=>new Set((health?.status==='available'?health.connections||[]:[]).filter((c)=>c&&c.active!==false&&typeof c.provider==='string').map((c)=>c.provider)),[health]);
   const providerCount=useMemo(()=>{const c={};for(const m of models){const p=m.provider||'other';c[p]=(c[p]||0)+1;}return c;},[models]);
   const filtered=useMemo(()=>{const q=search.trim().toLowerCase();
     const list=models.filter((m)=>{
       if(filter==='enabled'&&!enabledOf(m))return false;
       if(filter==='disabled'&&enabledOf(m))return false;
       if(provider!=='all'&&(m.provider||'other')!==provider)return false;
+      if(connectedOnly&&!connectedIds.has(m.supplierId||m.provider||'other'))return false;
       if(cap==='reasoning'&&!m.capabilities?.reasoning)return false;
       if(cap==='vision'&&!m.capabilities?.vision)return false;
       if(cap==='tools'&&!m.capabilities?.tools)return false;
@@ -62,14 +65,16 @@ function Section({scope,initialTab}) {
     h('h2',{style:{fontSize:14,margin:'12px 0 4px'}},'账号状态'),
     health?.status==='available'?h('div',{style:{fontSize:12}},...health.connections.map((c,i)=>h('p',{key:i,style:{margin:'4px 0'}},c.name,' · ',c.provider,' · ',c.active?'启用':'停用',' · ',c.testStatus))):h('p',{style:{fontSize:12}},health?.status==='authentication-required'?'9Router 管理接口需要登录请在 9Router 仪表盘查看。':'本地账号状态暂不可用请在 9Router 仪表盘查看。'),
     h('p',{style:{fontSize:12}},total?('模型 '+enabledCount+'/'+total+' 已开启默认隐藏已关闭。'):'模型目录加载中……'));
-  const listPane=h('div',{style:{maxHeight:480,overflowY:'auto',paddingRight:2}},
-    ...filtered.map((m)=>{const sel=selected&&selected.id===m.id;const on=enabledOf(m);return h('div',{key:m.id,style:ROW(sel),role:'button',tabIndex:0,onClick:()=>setSelectedId(m.id),onKeyDown:(e)=>{if(e.key==='Enter')setSelectedId(m.id);}},
+  function rowCard(m){const sel=selected&&selected.id===m.id;const on=enabledOf(m);
+    const tags=(m.capabilities?.reasoning?['推理']:[]).concat(m.capabilities?.vision?['视觉']:[]).concat(m.capabilities?.tools?['工具']:[]).concat(m.capabilities?.search?['搜索']:[]);
+    return h('div',{key:m.id,style:ROW(sel),role:'button',tabIndex:0,onClick:()=>setSelectedId(m.id),onKeyDown:(e)=>{if(e.key==='Enter')setSelectedId(m.id);}},[
       h('div',{style:{display:'flex',alignItems:'center',gap:8}},h('strong',{style:{flex:1,minWidth:0,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',fontSize:13}},m.name),h(Switch,{on,label:m.id+' 开关',onToggle:(v)=>enable(m.id,v)})),
-      h('div',{style:{display:'flex',gap:4,alignItems:'center',marginTop:5}},h('small',{style:{flex:1,minWidth:0,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',fontSize:11,color:'var(--dsw-alias-label-secondary)'}},m.id),m.provider&&h('small',{style:TAG},m.provider)),
-      h('div',{style:{marginTop:5,display:'flex',flexWrap:'wrap',gap:4}},(m.capabilities?.reasoning?['推理']:[]).concat(m.capabilities?.vision?['视觉']:[]).concat(m.capabilities?.tools?['工具']:[]).concat(m.capabilities?.search?['搜索']:[]).map((t)=>h('small',{key:t,style:TAG},t))))}));
+      h('div',{style:{display:'flex',gap:4,alignItems:'center',marginTop:5}},h('small',{style:{flex:1,minWidth:0,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',fontSize:11,color:'var(--dsw-alias-label-secondary)'}},m.id),h('small',{style:TAG},m.supplier||m.provider||'other')),
+      h('div',{style:{marginTop:5,display:'flex',flexWrap:'wrap',gap:4}},...tags.map((t)=>h('small',{key:t,style:TAG},t)))])}
+  const listPane=h('div',{style:{maxHeight:480,overflowY:'auto',paddingRight:2}},...filtered.map(rowCard));
   const detailPane=selected?h('div',{style:{...CARD,margin:'0 0 6px'}},
     h('h3',{style:{margin:'0 0 2px',fontSize:14}},selected.name),
-    h('small',{style:{fontSize:11,color:'var(--dsw-alias-label-secondary)'}},selected.id,' · ',selected.provider||'other'),
+    h('small',{style:{fontSize:11,color:'var(--dsw-alias-label-secondary)'}},selected.id,' · ',selected.supplier||selected.provider||'other'),
     h('div',{style:{display:'flex',gap:10,marginTop:8,flexWrap:'wrap'}},
       h('label',{style:{fontSize:12,flex:'1 1 120px'}},'上下文窗口',h('input',{type:'number',min:1,style:INPUT,defaultValue:limits[selected.id]?.contextWindow??'',placeholder:'跟随目录',onBlur:(e)=>limit(selected.id,'contextWindow',e.target.value)})),
       h('label',{style:{fontSize:12,flex:'1 1 120px'}},'最大输出',h('input',{type:'number',min:1,style:INPUT,defaultValue:limits[selected.id]?.maxOutput??'',placeholder:'跟随目录',onBlur:(e)=>limit(selected.id,'maxOutput',e.target.value)}))),
@@ -83,14 +88,14 @@ function Section({scope,initialTab}) {
   const modelsTab=h('div',null,
     h('div',{style:{display:'flex',gap:6,alignItems:'center',flexWrap:'wrap'}},
       h('strong',{style:{fontSize:13}},'9Router '+total),
-      h('span',{style:{fontSize:11,color:'var(--dsw-alias-label-secondary)'}},busy?'加载中…':provider==='all'?'':('供应商：'+provider)),
+      h('span',{style:{fontSize:11,color:'var(--dsw-alias-label-secondary)'}},busy?'加载中…':provider==='all'?'':('供应商：'+(supplierName[provider]||provider))),
       h('span',{style:{flex:1}}),
       h('button',{style:PILL,onClick:refresh,disabled:busy},'刷新'),
       h('button',{style:PILL,onClick:()=>enableFiltered(true)},'批量开启'),
       h('button',{style:PILL,onClick:()=>enableFiltered(false)},'批量关闭')),
     h('div',{style:{display:'flex',gap:6,margin:'8px 0',flexWrap:'wrap'}},
       h('input',{style:{flex:'1 1 160px',minWidth:140,fontSize:12,borderRadius:7,padding:'5px 8px'},placeholder:'按模型名称或 ID 搜索…',value:search,onChange:(e)=>setSearch(e.target.value)}),
-      h('select',{value:provider,onChange:(e)=>setProvider(e.target.value),'aria-label':'供应商',style:SELECT},[h('option',{key:'all',value:'all'},'供应商：全部'),...providers.map((p)=>h('option',{key:p,value:p},'供应商：'+p+'（'+(providerCount[p]||0)+'）'))]),
+      h('select',{value:provider,onChange:(e)=>setProvider(e.target.value),'aria-label':'供应商',style:SELECT},[h('option',{key:'all',value:'all'},'供应商：全部'),...providers.map((p)=>h('option',{key:p,value:p},(supplierName[p]||p)+'（'+(providerCount[p]||0)+'）'))]),
       h('select',{value:cap,onChange:(e)=>setCap(e.target.value),'aria-label':'能力',style:SELECT},[['all','全部能力'],['reasoning','推理'],['vision','视觉'],['tools','工具'],['search','搜索']].map(([v,l])=>h('option',{key:v,value:v},l))),
       h('select',{value:sort,onChange:(e)=>setSort(e.target.value),'aria-label':'排序',style:SELECT},[['default','默认排序'],['context','窗口高→低'],['output','输出高→低']].map(([v,l])=>h('option',{key:v,value:v},l)))),
     h('div',{style:{display:'flex',gap:6,margin:'4px 0'}},[['all','全部 '+total],['enabled','已开 '+enabledCount],['disabled','已关 '+disabledCount]].map(([v,l])=>h('button',{key:v,style:filter===v?PILL_ON:PILL,onClick:()=>setFilter(v)},l))),

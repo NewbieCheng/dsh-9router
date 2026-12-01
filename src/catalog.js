@@ -1,3 +1,4 @@
+import { ALIAS_SUPPLIERS } from './suppliers.js';
 /** Adapt 9Router's OpenAI-compatible model list without inventing capacities. */
 const positive = value => Number.isSafeInteger(value) && value > 0 ? value : undefined;
 
@@ -14,7 +15,9 @@ export function parseCatalog(payload, overrides = {}) {
     const maxOutput = positive(custom.maxOutput) ?? declaredOutput;
     const provider = typeof row.owned_by === 'string' && row.owned_by.trim() ? row.owned_by.trim() : String(row.id).split('/')[1] ? String(row.id).split('/')[0] : 'other';
     const thinkingLevels = Array.isArray(row.thinking_levels) ? row.thinking_levels.filter(v => typeof v === 'string') : [];
+    const meta = ALIAS_SUPPLIERS[provider];
     return [{ id: row.id, name: typeof row.name === 'string' ? row.name : row.id, provider, thinkingLevels,
+      supplier: meta?.name ?? provider, supplierId: meta?.provider ?? provider,
       enabled: custom.enabled !== false, contextWindow, maxOutput,
       declaredContext, declaredOutput, capabilities: row.capabilities ?? {},
       warnings: maxOutput && contextWindow && maxOutput >= contextWindow ? ['output-not-below-context'] : [] }];
